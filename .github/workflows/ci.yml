@@ -9,28 +9,59 @@ permissions:
 
 jobs:
   test:
-    name: Test (${{ matrix.os }}, Rust ${{ matrix.rust }})
+    name: Test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            rust: 1.85.0
-          - os: ubuntu-latest
-            rust: stable
-          - os: macos-latest
-            rust: stable
-          - os: windows-latest
-            rust: stable
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ matrix.rust }}
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --all-features --locked
       - run: cargo test --no-default-features --locked
+
+  # The MSRV is `rust-version` in Cargo.toml. `cargo +"$MSRV"` is explicit because
+  # rust-toolchain.toml outranks any other toolchain that is merely installed.
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Read the MSRV
+        id: msrv
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          test -n "$msrv"
+          echo "version=$msrv" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv-${{ steps.msrv.outputs.version }}
+      - name: Test with the committed lockfile
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
+        run: |
+          rustc +"$MSRV" --version
+          cargo +"$MSRV" test --all-features --locked
+          cargo +"$MSRV" test --no-default-features --locked
+      # A dependent ignores Cargo.lock and resolves afresh; resolver 3 prefers the
+      # versions the MSRV can build. Done in a copy, so the lockfile is untouched.
+      - name: Check the library with a fresh resolution
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
+        run: |
+          target="$PWD/target/msrv-fresh"
+          tree=$(mktemp -d)
+          git archive HEAD | tar -x -C "$tree"
+          cd "$tree"
+          rm Cargo.lock
+          cargo +"$MSRV" generate-lockfile
+          cargo +"$MSRV" check --lib --all-features --locked --target-dir "$target"
+          cargo +"$MSRV" check --lib --no-default-features --locked --target-dir "$target"
 
   quality:
     name: Quality
